@@ -270,6 +270,21 @@ function deriveSessions(p) {
  * Complète un programme partiel pour qu'il ne casse jamais l'affichage :
  * champs optionnels remplis, valeurs par défaut posées. Ne modifie pas l'entrée.
  */
+/** Normalise un libellé en clé stable : minuscules, sans accents ni ponctuation. */
+export function normId(s) {
+  return String(s == null ? "" : s)
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
+}
+/** Clé d'identité stable d'un exercice (programme) ou d'une série loguée.
+ *  Priorité : clé/identifiant explicite (exKey → id) puis le nom (n → name → ex).
+ *  Permet de reformuler le libellé affiché sans détacher l'historique. */
+export function exKey(x) {
+  if (x == null) return "";
+  if (typeof x === "string") return normId(x);
+  return normId(x.exKey || x.id || x.n || x.name || x.ex || "");
+}
+
 export function normalizeProgram(p) {
   const o = structuredClone(p);
   o.block = { name: "Bloc", phase: "", note: "", counts: { velo: 0, cap: 0, muscu: 0 }, ...(o.block || {}) };
@@ -283,6 +298,7 @@ export function normalizeProgram(p) {
       if (ex.base == null) ex.base = 0;
       if (ex.step == null) ex.step = 0;
       if (ex.rest == null) ex.rest = 90;
+      ex.key = exKey(ex);
     });
   });
   if (!Array.isArray(o.sessions) || !o.sessions.length) o.sessions = deriveSessions(o);

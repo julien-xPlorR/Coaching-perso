@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { DEFAULT_PROGRAM, programList, resolveProgram, validateProgram, buildZones, bikeDurDefault } from "./program.js";
+import { DEFAULT_PROGRAM, programList, resolveProgram, validateProgram, buildZones, bikeDurDefault, exKey } from "./program.js";
 
 /* =========================================================================
    SOMMET — Suivi Force & Prévention  (v2, données réelles + persistance)
@@ -553,7 +553,7 @@ function seedHistory() {
       const sets = [];
       day.exercises.forEach((ex) => {
         const w = r05(ex.base + ex.step * level);
-        for (let i = 0; i < ex.sets; i++) sets.push({ ex: ex.n, muscle: ex.m, weight: w, reps: ex.reps, iso: !!ex.iso });
+        for (let i = 0; i < ex.sets; i++) sets.push({ ex: ex.n, exKey: exKey(ex), muscle: ex.m, weight: w, reps: ex.reps, iso: !!ex.iso });
       });
       rows.push({ id: `${day.id}-${date}`, dayId: day.id, title: day.title, subtitle: day.subtitle, date, durationSec: 2760 + ((level * 97 + day.id.charCodeAt(1)) % 9) * 45, sets });
     });
@@ -561,8 +561,8 @@ function seedHistory() {
   rows.sort((a, b) => new Date(a.date) - new Date(b.date));
   const best = {};
   rows.forEach((s) => {
-    const tops = {}; s.sets.forEach((st) => { tops[st.ex] = Math.max(tops[st.ex] || 0, st.weight); });
-    const prs = []; Object.entries(tops).forEach(([ex, w]) => { if (w > (best[ex] || 0)) { prs.push(ex); best[ex] = w; } });
+    const tops = {}; s.sets.forEach((st) => { const k = exKey(st); if (!tops[k] || st.weight > tops[k].w) tops[k] = { w: st.weight, name: st.ex }; });
+    const prs = []; Object.entries(tops).forEach(([k, o]) => { if (o.w > (best[k] || 0)) { prs.push(o.name); best[k] = o.w; } });
     s.prExercises = prs; s.volumeByMuscle = volumeByMuscle(s.sets);
   });
   return rows;
@@ -632,24 +632,25 @@ export default function App() {
   useEffect(() => { if (!active) return; const id = setInterval(() => setTick((t) => t + 1), 1000); return () => clearInterval(id); }, [active]);
 
   /* ---- Dérivés historique ---- */
-  const lastTopFor = (exName) => {
+  const lastTopFor = (key) => {
     for (let i = history.length - 1; i >= 0; i--) {
-      const rel = history[i].sets.filter((x) => x.ex === exName);
+      const rel = history[i].sets.filter((x) => exKey(x) === key);
       if (rel.length) { const top = rel.reduce((a, b) => (b.weight > a.weight ? b : a)); return { weight: top.weight, reps: top.reps, iso: top.iso }; }
     } return null;
   };
-  const prFor = (exName) => { let m = 0; history.forEach((s) => s.sets.forEach((x) => { if (x.ex === exName) m = Math.max(m, x.weight); })); return m; };
-  const seriesFor = (exName) => {
-    const pts = []; history.forEach((s) => { const rel = s.sets.filter((x) => x.ex === exName); if (rel.length) pts.push({ date: s.date, weight: Math.max(...rel.map((x) => x.weight)) }); }); return pts;
+  const prFor = (key) => { let m = 0; history.forEach((s) => s.sets.forEach((x) => { if (exKey(x) === key) m = Math.max(m, x.weight); })); return m; };
+  const seriesFor = (key) => {
+    const pts = []; history.forEach((s) => { const rel = s.sets.filter((x) => exKey(x) === key); if (rel.length) pts.push({ date: s.date, weight: Math.max(...rel.map((x) => x.weight)) }); }); return pts;
   };
 
   /* ---- Séance ---- */
   const startSession = (day) => {
     if (active) { setTab("session"); return; }
     const exercises = day.exercises.map((ex) => {
-      const prev = lastTopFor(ex.n);
+      const key = exKey(ex);
+      const prev = lastTopFor(key);
       return {
-        name: ex.n, muscle: ex.m, iso: !!ex.iso, rest: ex.rest,
+        name: ex.n, key, muscle: ex.m, iso: !!ex.iso, rest: ex.rest,
         prevLabel: prev ? (ex.iso ? `${prev.reps} s` : `${fmtNum(prev.weight)}×${prev.reps}`) : "1ʳᵉ fois",
         prevWeight: prev ? prev.weight : ex.base,
         sets: Array.from({ length: ex.sets }, () => ({ weight: "", reps: String(ex.reps), done: false })),
@@ -666,12 +667,12 @@ export default function App() {
       const sets = [];
       a.exercises.forEach((ex) => ex.sets.forEach((st) => {
         const w = parseFloat(String(st.weight).replace(",", ".")); const rp = parseInt(st.reps, 10);
-        if (st.done && !isNaN(rp)) sets.push({ ex: ex.name, muscle: ex.muscle, weight: isNaN(w) ? 0 : w, reps: rp, iso: ex.iso });
+        if (st.done && !isNaN(rp)) sets.push({ ex: ex.name, exKey: ex.key, muscle: ex.muscle, weight: isNaN(w) ? 0 : w, reps: rp, iso: ex.iso });
       }));
       if (sets.length) {
         const durationSec = Math.round((Date.now() - a.startTs) / 1000);
-        const tops = {}; sets.forEach((st) => { tops[st.ex] = Math.max(tops[st.ex] || 0, st.weight); });
-        const prs = []; Object.entries(tops).forEach(([ex, w]) => { if (w > prFor(ex)) prs.push(ex); });
+        const tops = {}; sets.forEach((st) => { const k = exKey(st); if (!tops[k] || st.weight > tops[k].w) tops[k] = { w: st.weight, name: st.ex }; });
+        const prs = []; Object.entries(tops).forEach(([k, o]) => { if (o.w > prFor(k)) prs.push(o.name); });
         const rec = { id: `${a.dayId}-${Date.now()}`, dayId: a.dayId, title: a.title, subtitle: a.subtitle, date: a.date, durationSec, sets, prExercises: prs, volumeByMuscle: volumeByMuscle(sets) };
         setHistory((h) => [...h, rec].sort((x, y) => new Date(x.date) - new Date(y.date)));
         if (live) { apiPost("/api/sessions", rec).catch(() => {}); }
@@ -1221,8 +1222,11 @@ function Progress({ history, weekSessions, seriesFor, prFor }) {
   const vol = {}; source.forEach((s) => Object.entries(s.volumeByMuscle || {}).forEach(([m, v]) => { vol[m] = (vol[m] || 0) + v; }));
   const volRows = MUSCLES.map((m) => ({ m, v: Math.round(vol[m] || 0) })).filter((r) => r.v > 0).sort((a, b) => b.v - a.v);
   const maxVol = Math.max(1, ...volRows.map((r) => r.v));
-  const allEx = [...new Set(history.flatMap((s) => s.sets.map((x) => x.ex)))];
-  const cards = allEx.map((n) => ({ n, muscle: (history.flatMap((s) => s.sets).find((x) => x.ex === n) || {}).muscle, series: seriesFor(n), pr: prFor(n) })).filter((c) => c.series.length >= 2).sort((a, b) => b.pr - a.pr);
+  const allKeys = [...new Set(history.flatMap((s) => s.sets.map((x) => exKey(x))))];
+  const cards = allKeys.map((k) => {
+    const rel = history.flatMap((s) => s.sets).filter((x) => exKey(x) === k);
+    return { n: rel[rel.length - 1]?.ex || k, muscle: (rel.find((x) => x.muscle) || {}).muscle, series: seriesFor(k), pr: prFor(k) };
+  }).filter((c) => c.series.length >= 2).sort((a, b) => b.pr - a.pr);
 
   return (
     <div className="px-4 pt-5">
