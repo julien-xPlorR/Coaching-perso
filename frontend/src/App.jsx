@@ -650,7 +650,7 @@ export default function App() {
       const key = exKey(ex);
       const prev = lastTopFor(key);
       return {
-        name: ex.n, key, muscle: ex.m, iso: !!ex.iso, rest: ex.rest,
+        name: ex.n, key, muscle: ex.m, iso: !!ex.iso, rest: ex.rest, note: ex.note,
         prevLabel: prev ? (ex.iso ? `${prev.reps} s` : `${fmtNum(prev.weight)}×${prev.reps}`) : "1ʳᵉ fois",
         prevWeight: prev ? prev.weight : ex.base,
         sets: Array.from({ length: ex.sets }, () => ({ weight: "", reps: String(ex.reps), done: false })),
@@ -1127,6 +1127,10 @@ function ExerciseCard({ ex, ei, setField, toggle, addSet, rest, onSkip, onAdd })
           <MuscleChip m={ex.muscle} />
         </div>
       </div>
+
+      {ex.note && (
+        <div style={{ marginTop: 4, fontSize: 12.5, color: C.mut, lineHeight: 1.35, fontStyle: "italic" }}>{ex.note}</div>
+      )}
 
       {/* Minuteur de repos actif */}
       {rest && rest.left > 0 && (
