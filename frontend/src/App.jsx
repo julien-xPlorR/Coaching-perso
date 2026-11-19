@@ -575,13 +575,23 @@ async function apiGet(path) { const r = await fetch(API + path, { headers: { Acc
 async function apiPost(path, body) { const r = await fetch(API + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); if (!r.ok) throw new Error(path); return r.json(); }
 async function apiPut(path, body) { const r = await fetch(API + path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); if (!r.ok) throw new Error(path); return r.json(); }
 
+/* ---- Sauvegarde locale (téléphone) : séance en cours + séances en attente d'envoi ---- */
+const LS_ACTIVE = "sommet.activeSession";
+const LS_PENDING = "sommet.pendingSessions";
+function lsGet(key, fallback) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; } }
+function lsSet(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
+function lsDel(key) { try { localStorage.removeItem(key); } catch (e) {} }
+const getPending = () => { const p = lsGet(LS_PENDING, []); return Array.isArray(p) ? p : []; };
+
 /* ============================ COMPOSANT ================================= */
 export default function App() {
   const [tab, setTab] = useState("dash");
   const [cfg, setCfg] = useState(DEFAULTS);
   const [history, setHistory] = useState([]);
   const [activities, setActivities] = useState(DEMO_ACTIVITIES);
-  const [active, setActive] = useState(null);
+  const [active, setActive] = useState(() => lsGet(LS_ACTIVE, null)); // restaurée après rechargement / verrouillage
+  const [pendingCount, setPendingCount] = useState(() => getPending().length); // séances non encore enregistrées en ligne
+  const [syncing, setSyncing] = useState(false);
   const [tick, setTick] = useState(0);
   const [live, setLive] = useState(false); // true = API branchée
   const [weekPlan, setWeekPlan] = useState({}); // choix HT/dehors + "fait" par séance endurance
@@ -631,6 +641,36 @@ export default function App() {
   // Minuteur (séance + repos)
   useEffect(() => { if (!active) return; const id = setInterval(() => setTick((t) => t + 1), 1000); return () => clearInterval(id); }, [active]);
 
+  // La séance en cours est gardée sur le téléphone à chaque modification
+  useEffect(() => { if (active) lsSet(LS_ACTIVE, active); else lsDel(LS_ACTIVE); }, [active]);
+
+  /* ---- Envoi des séances (avec file d'attente si le serveur ne répond pas) ---- */
+  const queuePending = (rec) => { const p = getPending().filter((x) => x.id !== rec.id); p.push(rec); lsSet(LS_PENDING, p); setPendingCount(p.length); };
+  const unqueuePending = (id) => { const p = getPending().filter((x) => x.id !== id); lsSet(LS_PENDING, p); setPendingCount(p.length); };
+  const trySend = async (rec) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { await apiPost("/api/sessions", rec); unqueuePending(rec.id); return true; }
+      catch (e) { if (attempt < 2) await new Promise((r) => setTimeout(r, 1500 * (attempt + 1))); }
+    }
+    return false;
+  };
+  const sendSession = async (rec) => { setSyncing(true); const ok = await trySend(rec); setSyncing(false); return ok; };
+  const flushPending = async () => {
+    const p = getPending(); if (!p.length) return;
+    setSyncing(true);
+    for (const rec of p) await trySend(rec);
+    setSyncing(false);
+  };
+  // Au démarrage : réafficher les séances en attente et tenter de les envoyer
+  useEffect(() => {
+    if (!live) return;
+    const p = getPending();
+    if (p.length) {
+      setHistory((h) => { const ids = new Set(h.map((x) => x.id)); return [...h, ...p.filter((x) => !ids.has(x.id))].sort((x, y) => new Date(x.date) - new Date(y.date)); });
+      flushPending();
+    }
+  }, [live]);
+
   /* ---- Dérivés historique ---- */
   const lastTopFor = (key) => {
     for (let i = history.length - 1; i >= 0; i--) {
@@ -644,19 +684,25 @@ export default function App() {
   };
 
   /* ---- Séance ---- */
-  const startSession = (day) => {
+  // pastDate (AAAA-MM-JJ) : saisie après coup d'une séance oubliée ou non enregistrée
+  const startSession = (day, pastDate) => {
     if (active) { setTab("session"); return; }
+    const past = typeof pastDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(pastDate);
     const exercises = day.exercises.map((ex) => {
       const key = exKey(ex);
       const prev = lastTopFor(key);
+      const planned = !ex.iso && Number(ex.base) > 0 ? Number(ex.base) : null; // charge prévue par le programme
       return {
         name: ex.n, key, muscle: ex.m, iso: !!ex.iso, rest: ex.rest, note: ex.note,
         prevLabel: prev ? (ex.iso ? `${prev.reps} s` : `${fmtNum(prev.weight)}×${prev.reps}`) : "1ʳᵉ fois",
         prevWeight: prev ? prev.weight : ex.base,
+        planLabel: planned != null ? `${fmtNum(planned)} kg × ${ex.reps}` : (ex.iso ? `${ex.reps} s` : null),
+        fillWeight: planned != null ? planned : (prev ? prev.weight : (Number(ex.base) || 0)),
         sets: Array.from({ length: ex.sets }, () => ({ weight: "", reps: String(ex.reps), done: false })),
       };
     });
-    setActive({ dayId: day.id, title: day.title, subtitle: day.subtitle, startTs: Date.now(), date: TODAY.toISOString(), exercises, cooldown: day.cooldown.map((t) => ({ text: t, done: false })), addOpen: false, rest: null });
+    const date = past ? new Date(`${pastDate}T12:00:00`).toISOString() : new Date().toISOString();
+    setActive({ dayId: day.id, title: day.title, subtitle: day.subtitle, startTs: Date.now(), date, past, exercises, cooldown: (day.cooldown || []).map((t) => ({ text: t, done: false })), addOpen: false, rest: null });
     setTab("session");
   };
   const upd = (fn) => setActive((a) => { const c = structuredClone(a); fn(c); return c; });
@@ -670,13 +716,14 @@ export default function App() {
         if (st.done && !isNaN(rp)) sets.push({ ex: ex.name, exKey: ex.key, muscle: ex.muscle, weight: isNaN(w) ? 0 : w, reps: rp, iso: ex.iso });
       }));
       if (sets.length) {
-        const durationSec = Math.round((Date.now() - a.startTs) / 1000);
+        const durationSec = a.past ? 0 : Math.round((Date.now() - a.startTs) / 1000);
         const tops = {}; sets.forEach((st) => { const k = exKey(st); if (!tops[k] || st.weight > tops[k].w) tops[k] = { w: st.weight, name: st.ex }; });
         const prs = []; Object.entries(tops).forEach(([k, o]) => { if (o.w > prFor(k)) prs.push(o.name); });
-        const rec = { id: `${a.dayId}-${Date.now()}`, dayId: a.dayId, title: a.title, subtitle: a.subtitle, date: a.date, durationSec, sets, prExercises: prs, volumeByMuscle: volumeByMuscle(sets) };
+        const rec = { id: `${a.dayId}-${Date.now()}`, dayId: a.dayId, title: a.title, subtitle: a.subtitle, date: a.date, durationSec, sets, prExercises: prs, volumeByMuscle: volumeByMuscle(sets), ...(a.past ? { past: true } : {}) };
         setHistory((h) => [...h, rec].sort((x, y) => new Date(x.date) - new Date(y.date)));
-        if (live) { apiPost("/api/sessions", rec).catch(() => {}); }
-        savePlan({ ...weekPlan, [a.dayId]: { ...(weekPlan[a.dayId] || {}), done: true } });
+        queuePending(rec);          // gardée sur le téléphone tant que le serveur n'a pas confirmé
+        sendSession(rec);           // envoi (3 essais) ; sinon bandeau d'alerte + nouvel essai au prochain démarrage
+        if (!a.past) savePlan({ ...weekPlan, [a.dayId]: { ...(weekPlan[a.dayId] || {}), done: true } });
       }
     }
     setActive(null); setTab("history");
@@ -754,6 +801,13 @@ export default function App() {
     <div style={{ background: C.bg, color: C.text, fontFamily: FB, minHeight: "100vh" }}>
       <div style={{ maxWidth: 480, margin: "0 auto", minHeight: "100vh", display: "flex", flexDirection: "column", background: C.bg, borderLeft: `1px solid ${C.line}`, borderRight: `1px solid ${C.line}` }}>
         <main className="flex-1 overflow-y-auto" style={{ paddingBottom: 8 }}>
+          {pendingCount > 0 && !syncing && (
+            <div style={{ margin: "10px 16px 0", background: "rgba(255,138,61,0.12)", border: "1px solid rgba(255,138,61,0.5)", borderRadius: 12, padding: "10px 12px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <div style={{ fontSize: 13, lineHeight: 1.35 }}>⚠️ {pendingCount} séance{pendingCount > 1 ? "s" : ""} pas encore enregistrée{pendingCount > 1 ? "s" : ""} en ligne (gardée{pendingCount > 1 ? "s" : ""} sur ce téléphone).</div>
+              <button onClick={flushPending} style={{ ...pillBtn(), whiteSpace: "nowrap" }}>Réessayer</button>
+            </div>
+          )}
+          {syncing && <div style={{ margin: "10px 16px 0", fontSize: 12.5, color: C.mut }}>Envoi des séances en attente…</div>}
           {tab === "dash" && (
             <Dashboard cfg={cfg} weight={effWeight} wkg={wkg} live={live} activities={activities} metrics={metrics}
               onSaveMetric={saveMetric} onImportMetrics={importMetrics}
@@ -1006,6 +1060,7 @@ function UploadIcon() { return <svg width="16" height="16" viewBox="0 0 24 24" f
 
 /* ============================== SÉANCE ================================= */
 function Session({ active, upd, onStartAny, onFinish, onCancel, days }) {
+  const [pastDate, setPastDate] = useState(() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.toISOString().slice(0, 10); });
   if (!active) {
     return (
       <div className="px-4 pt-5">
@@ -1022,11 +1077,24 @@ function Session({ active, upd, onStartAny, onFinish, onCancel, days }) {
             </button>
           ))}
         </div>
+        <SectionTitle>Ajouter une séance passée</SectionTitle>
+        <div style={{ background: C.card, border: `1px solid ${C.line}`, borderRadius: 14, padding: 14 }}>
+          <div style={{ color: C.mut, fontSize: 13, lineHeight: 1.45, marginBottom: 10 }}>Pour une séance faite mais non enregistrée : choisis la date, puis le jour d'entraînement, saisis les charges et termine.</div>
+          <input type="date" value={pastDate} max={new Date().toISOString().slice(0, 10)} onChange={(e) => setPastDate(e.target.value)}
+            style={{ width: "100%", background: C.bg2, border: `1px solid ${C.line2}`, borderRadius: 8, color: C.text, fontFamily: FD, fontSize: 15, padding: "8px 10px", marginBottom: 10 }} />
+          <div className="flex flex-col gap-2">
+            {days.map((d) => (
+              <button key={d.id} onClick={() => pastDate && onStartAny(d, pastDate)} className="w-full text-left" style={{ background: C.bg2, border: `1px dashed ${C.line2}`, borderRadius: 10, padding: "9px 12px", fontFamily: FD, fontSize: 16 }}>
+                + {d.title} · {d.subtitle}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
 
-  const elapsed = Math.floor((Date.now() - active.startTs) / 1000);
+  const elapsed = active.past ? 0 : Math.floor((Date.now() - active.startTs) / 1000);
   const doneCount = active.exercises.reduce((a, ex) => a + ex.sets.filter((s) => s.done).length, 0);
   const totalCount = active.exercises.reduce((a, ex) => a + ex.sets.length, 0);
   const restLeft = active.rest ? Math.ceil((active.rest.endTs - Date.now()) / 1000) : 0;
@@ -1035,7 +1103,7 @@ function Session({ active, upd, onStartAny, onFinish, onCancel, days }) {
   const toggle = (ei, si) => upd((c) => {
     const st = c.exercises[ei].sets[si]; st.done = !st.done;
     if (st.done) {
-      if (st.weight === "") st.weight = String(c.exercises[ei].prevWeight);
+      if (st.weight === "") { const e = c.exercises[ei]; st.weight = String(e.fillWeight != null ? e.fillWeight : e.prevWeight); }
       const rest = c.exercises[ei].rest || 60;
       c.rest = { ei, endTs: Date.now() + rest * 1000, total: rest };
     }
@@ -1053,7 +1121,7 @@ function Session({ active, upd, onStartAny, onFinish, onCancel, days }) {
       <div className="px-4" style={{ position: "sticky", top: 0, zIndex: 20, background: C.bg, paddingBottom: 10, borderBottom: `1px solid ${C.line}` }}>
         <div className="flex items-center justify-between">
           <div>
-            <div style={{ fontFamily: FD, letterSpacing: "0.16em", fontSize: 11, color: C.mut }}>{fmtDate(active.date).toUpperCase()}</div>
+            <div style={{ fontFamily: FD, letterSpacing: "0.16em", fontSize: 11, color: active.past ? C.orange : C.mut }}>{fmtDate(active.date).toUpperCase()}{active.past ? " · SAISIE APRÈS COUP" : ""}</div>
             <div style={{ fontFamily: FD, fontSize: 22, fontWeight: 600, lineHeight: 1.05 }}>{active.title} · {active.subtitle}</div>
           </div>
           <div style={{ textAlign: "right" }}>
@@ -1090,7 +1158,7 @@ function Session({ active, upd, onStartAny, onFinish, onCancel, days }) {
         </div>
 
         <div className="grid grid-cols-3 gap-3 mt-4 mb-3">
-          <button onClick={onCancel} style={{ ...btnDanger(), gridColumn: "span 1" }}>Annuler</button>
+          <button onClick={() => { if (window.confirm("Annuler la séance ? Les séries saisies seront perdues.")) onCancel(); }} style={{ ...btnDanger(), gridColumn: "span 1" }}>Annuler</button>
           <button onClick={onFinish} style={{ ...btnPrimary(), gridColumn: "span 2" }}>Terminer la séance</button>
         </div>
       </div>
@@ -1131,6 +1199,11 @@ function ExerciseCard({ ex, ei, setField, toggle, addSet, rest, onSkip, onAdd })
       {ex.note && (
         <div style={{ marginTop: 4, fontSize: 12.5, color: C.mut, lineHeight: 1.35, fontStyle: "italic" }}>{ex.note}</div>
       )}
+      {(ex.planLabel || ex.prevLabel) && (
+        <div style={{ marginTop: 5, fontSize: 12.5, color: C.mut2, fontFamily: FD, letterSpacing: "0.02em" }}>
+          Dernière fois : <span style={{ color: C.text }}>{ex.prevLabel}</span>{ex.planLabel && <> · Prévu : <span style={{ color: C.blueHi, fontWeight: 600 }}>{ex.planLabel}</span></>}
+        </div>
+      )}
 
       {/* Minuteur de repos actif */}
       {rest && rest.left > 0 && (
@@ -1162,7 +1235,7 @@ function ExerciseCard({ ex, ei, setField, toggle, addSet, rest, onSkip, onAdd })
         <div key={si} style={{ display: "grid", gridTemplateColumns: GRID, gap: 6, alignItems: "center", marginTop: 6, background: st.done ? C.greenBg : "transparent", border: `1px solid ${st.done ? C.greenLine : "transparent"}`, borderRadius: 10, padding: "4px 2px" }}>
           <div style={{ fontFamily: FD, fontWeight: 600, fontSize: 15, textAlign: "center", color: st.done ? C.green : C.mut }}>{si + 1}</div>
           <div style={{ fontSize: 12, color: C.mut2, fontFamily: FD }}>{si === 0 ? ex.prevLabel : "—"}</div>
-          <NumInput value={st.weight} onChange={(v) => setField(ei, si, "weight", v)} placeholder={ex.iso ? "gilet" : "kg"} done={st.done} />
+          <NumInput value={st.weight} onChange={(v) => setField(ei, si, "weight", v)} placeholder={ex.iso ? "gilet" : (ex.fillWeight ? fmtNum(ex.fillWeight) : "kg")} done={st.done} />
           <NumInput value={st.reps} onChange={(v) => setField(ei, si, "reps", v)} placeholder={ex.iso ? "sec" : "rep"} done={st.done} />
           <div style={{ display: "grid", placeItems: "center" }}><button onClick={() => toggle(ei, si)}><CheckBox on={st.done} /></button></div>
         </div>
@@ -1201,7 +1274,7 @@ function History({ history }) {
                 )}
               </div>
               <div className="flex gap-4 mt-2.5">
-                <Metric k="DURÉE" v={fmtDurShort(s.durationSec)} />
+                <Metric k="DURÉE" v={s.durationSec ? fmtDurShort(s.durationSec) : "—"} />
                 <Metric k="SÉRIES" v={String(s.sets.length)} />
                 <Metric k="TONNAGE" v={`${fmtNum(Math.round(s.sets.reduce((a, b) => a + b.weight * b.reps, 0)))} kg`} />
               </div>
