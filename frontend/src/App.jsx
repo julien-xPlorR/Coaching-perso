@@ -580,6 +580,44 @@ const LS_ACTIVE = "sommet.activeSession";
 const LS_PENDING = "sommet.pendingSessions";
 function lsGet(key, fallback) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; } }
 function lsSet(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
+
+/* ---------- Défi « 75 Braconniers » (checklist quotidienne) ------------- */
+const LS_CHAL = "sommet.challenge";
+const CHALLENGE_DEFAULT = { name: "75 Braconniers", start: "2027-01-04", length: 75, log: {} };
+const CHALLENGE_ITEMS = [
+  { id: "seance", label: "Séance SOMMET du jour + 20 min dehors", hint: "Jour de repos programmé = coché" },
+  { id: "alcool", label: "Zéro alcool" },
+  { id: "repas", label: "Plan repas suivi", hint: "Le repas libre hebdo prévu à l'avance = coché" },
+  { id: "sommeil", label: "Couché à 21 h 45", hint: "Week-end : au moins 7 h de sommeil" },
+  { id: "mobilite", label: "10 min de mobilité / routine épaule" },
+  { id: "lecture", label: "10 pages de lecture" },
+];
+const localISO = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const addDaysISO = (iso, n) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + n); return localISO(d); };
+const diffDaysISO = (a, b) => Math.round((new Date(`${a}T12:00:00`) - new Date(`${b}T12:00:00`)) / 86400000);
+const fmtShortFR = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
+function challengeDayStatus(ch, iso, today) {
+  const e = (ch.log || {})[iso] || {};
+  if (e.pause) return "pause";
+  const n = CHALLENGE_ITEMS.filter((it) => e[it.id]).length;
+  if (n === CHALLENGE_ITEMS.length) return "ok";
+  if (iso > today) return "future";
+  if (iso === today) return n ? "partial" : "todo";
+  return "miss";
+}
+function challengeStats(ch, today) {
+  let ok = 0, miss = 0, pause = 0, streak = 0, twoInRow = false, prevMiss = false, elapsed = 0;
+  for (let i = 0; i < ch.length; i++) {
+    const iso = addDaysISO(ch.start, i);
+    if (iso > today) break;
+    const st = challengeDayStatus(ch, iso, today);
+    elapsed++;
+    if (st === "ok") { ok++; streak++; prevMiss = false; }
+    else if (st === "pause") { pause++; } // neutre : ne casse pas la série
+    else if (st === "miss") { miss++; streak = 0; if (prevMiss) twoInRow = true; prevMiss = true; }
+  }
+  return { ok, miss, pause, streak, twoInRow, elapsed };
+}
 function lsDel(key) { try { localStorage.removeItem(key); } catch (e) {} }
 const getPending = () => { const p = lsGet(LS_PENDING, []); return Array.isArray(p) ? p : []; };
 
@@ -600,6 +638,7 @@ export default function App() {
   const [mealPlans, setMealPlans] = useState([]); // plans de repas stockés en base (vide = plan par défaut)
   const [programs, setPrograms] = useState([]);   // programmes stockés en base (vide = DEFAULT_PROGRAM)
   const [programStart, setProgramStart] = useState(null); // semaine de programme sélectionnée
+  const [challenge, setChallenge] = useState(() => lsGet(LS_CHAL, CHALLENGE_DEFAULT)); // défi 75 Braconniers
 
   // Programme affiché : celui sélectionné, sinon le plus récent en base, sinon le défaut embarqué.
   const program = useMemo(() => resolveProgram(programs, programStart), [programs, programStart]);
@@ -625,6 +664,7 @@ export default function App() {
         setCfg({ ...DEFAULTS, ...config });
         setHistory(sess.sessions || []);
         setWeekPlan(config.weekPlan || {});
+        if (config.challenge) { setChallenge(config.challenge); lsSet(LS_CHAL, config.challenge); }
         setMetrics(mt.metrics || []);
         setLive(true);
         try { const a = await apiGet("/api/strava/activities"); if (!cancelled && a.activities) setActivities(a.activities); } catch (e) {}
@@ -732,6 +772,7 @@ export default function App() {
 
   /* ---- Programme endurance (choix HT/dehors + fait) ---- */
   const savePlan = (next) => { setWeekPlan(next); if (live) apiPut("/api/settings", { weekPlan: next }).catch(() => {}); };
+  const saveChallenge = (next) => { setChallenge(next); lsSet(LS_CHAL, next); if (live) apiPut("/api/settings", { challenge: next }).catch(() => {}); };
   const setBikeMode = (id, mode) => savePlan({ ...weekPlan, [id]: { ...(weekPlan[id] || {}), mode } });
   const setBikeHours = (id, hours) => savePlan({ ...weekPlan, [id]: { ...(weekPlan[id] || {}), hours } });
   const setSessionDay = (id, day) => savePlan({ ...weekPlan, [id]: { ...(weekPlan[id] || {}), day } });
@@ -812,7 +853,8 @@ export default function App() {
             <Dashboard cfg={cfg} weight={effWeight} wkg={wkg} live={live} activities={activities} metrics={metrics}
               onSaveMetric={saveMetric} onImportMetrics={importMetrics}
               weekCount={weekSessions.length} totalCount={history.length} weekTonnage={weekTonnage} monthPRs={monthPRs}
-              active={active} onStart={startSession} onResume={() => setTab("session")} days={program.strength} />
+              active={active} onStart={startSession} onResume={() => setTab("session")} days={program.strength}
+              challenge={challenge} onSaveChallenge={saveChallenge} />
           )}
           {tab === "session" && (
             <Session active={active} upd={upd} onStartAny={startSession} onFinish={finishSession} onCancel={cancelSession} days={program.strength} />
@@ -835,7 +877,7 @@ export default function App() {
 }
 
 /* ============================ TABLEAU DE BORD =========================== */
-function Dashboard({ cfg, weight, wkg, live, activities, metrics, onSaveMetric, onImportMetrics, weekCount, totalCount, weekTonnage, monthPRs, active, onStart, onResume, days }) {
+function Dashboard({ cfg, weight, wkg, live, activities, metrics, onSaveMetric, onImportMetrics, weekCount, totalCount, weekTonnage, monthPRs, active, onStart, onResume, days, challenge, onSaveChallenge }) {
   const dGoal = daysBetween(cfg.event.date);
   const dNear = daysBetween(cfg.nearEvent.date);
   const kgToGoal = r05(weight - cfg.goalWeight);
@@ -881,6 +923,9 @@ function Dashboard({ cfg, weight, wkg, live, activities, metrics, onSaveMetric, 
           <MiniStat label="ÉCART" value={`-${fmtNum(kgToGoal)}`} unit="kg" />
         </div>
       </div>
+
+      {/* Défi 75 Braconniers */}
+      <ChallengeCard challenge={challenge} onSave={onSaveChallenge} />
 
       {/* Perf vélo (Strava) */}
       <div className="mt-3" style={{ background: C.card, border: `1px solid ${C.line}`, borderRadius: 14, padding: 14 }}>
@@ -970,6 +1015,109 @@ function Dashboard({ cfg, weight, wkg, live, activities, metrics, onSaveMetric, 
           Épaule G. : coiffe + gainage scapulaire, éviter les dips. Genou D. : charge progressive, contrôle en descente. Coude D. (juil.) à surveiller. Sommeil moy. 7 j {sleep7 != null ? fmtSleep(sleep7) : cfg.sleep.hours} · {score7 != null ? Math.round(score7) : cfg.sleep.score}/100.
         </div>
       </div>
+    </div>
+  );
+}
+
+function ChallengeCard({ challenge, onSave }) {
+  const ch = { ...CHALLENGE_DEFAULT, ...(challenge || {}) };
+  const today = localISO();
+  const yest = addDaysISO(today, -1);
+  const end = addDaysISO(ch.start, ch.length - 1);
+  const before = today < ch.start;
+  const finished = today > end;
+  const dayNum = Math.min(ch.length, diffDaysISO(today, ch.start) + 1);
+  const st = challengeStats(ch, today);
+  const [sel, setSel] = useState(today);
+  const [showGrid, setShowGrid] = useState(false);
+  const canEdit = (iso) => iso >= ch.start && iso <= end && iso <= today;
+  const selOk = canEdit(sel) ? sel : (canEdit(today) ? today : null);
+  const entry = selOk ? ((ch.log || {})[selOk] || {}) : {};
+  const setEntry = (patch) => { if (!selOk) return; const log = { ...(ch.log || {}) }; log[selOk] = { ...entry, ...patch }; onSave({ ...ch, log }); };
+  const doneCount = CHALLENGE_ITEMS.filter((it) => entry[it.id]).length;
+  const yestMiss = canEdit(yest) && challengeDayStatus(ch, yest, today) === "miss";
+  const pct = Math.round((st.ok / ch.length) * 100);
+  const colors = { ok: C.green, miss: C.red, pause: C.mut2, partial: C.gold, todo: C.line2, future: C.bg2 };
+  return (
+    <div className="mt-3" style={{ background: C.card, border: `1px solid ${C.line}`, borderRadius: 14, padding: 14, position: "relative", overflow: "hidden" }}>
+      <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 3, background: `linear-gradient(90deg, ${C.green}, transparent)` }} />
+      <div className="flex items-center justify-between">
+        <div style={{ fontFamily: FD, letterSpacing: "0.18em", fontSize: 11, color: C.green }}>DÉFI · {ch.name.toUpperCase()}</div>
+        <div style={{ fontFamily: FD, fontSize: 11, color: C.mut, background: C.bg2, border: `1px solid ${C.line}`, borderRadius: 999, padding: "2px 9px" }}>
+          {before ? `DÉPART DANS ${diffDaysISO(ch.start, today)} J` : finished ? "TERMINÉ" : `JOUR ${dayNum} / ${ch.length}`}
+        </div>
+      </div>
+      {before ? (
+        <div style={{ marginTop: 8 }}>
+          <div style={{ fontFamily: FD, fontSize: 20, fontWeight: 600 }}>Du {fmtShortFR(ch.start)} au {fmtShortFR(end)}</div>
+          <div style={{ color: C.mut, fontSize: 12.5, marginTop: 4, lineHeight: 1.45 }}>
+            Chaque jour : {CHALLENGE_ITEMS.map((it) => it.label.charAt(0).toLowerCase() + it.label.slice(1)).join(" · ")}. Photo : chaque lundi.
+            Règle : jamais deux jours ratés de suite. Maladie ou douleur = pause, sans échec.
+          </div>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10, fontSize: 12.5, color: C.mut }}>
+            Date de départ
+            <input type="date" value={ch.start} onChange={(e) => e.target.value && onSave({ ...ch, start: e.target.value })}
+              style={{ background: C.bg2, color: C.text, border: `1px solid ${C.line2}`, borderRadius: 8, padding: "4px 8px", fontSize: 13 }} />
+          </label>
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-4 gap-2 mt-3">
+            <MiniStat label="RÉUSSIS" value={`${st.ok}`} unit={`/${ch.length}`} accent />
+            <MiniStat label="SÉRIE" value={`${st.streak}`} unit="j" />
+            <MiniStat label="RATÉS" value={`${st.miss}`} unit="" />
+            <MiniStat label="PAUSES" value={`${st.pause}`} unit="" />
+          </div>
+          <div style={{ height: 8, background: C.bg2, borderRadius: 6, marginTop: 10, overflow: "hidden", border: `1px solid ${C.line}` }}>
+            <div style={{ height: "100%", width: `${pct}%`, background: `linear-gradient(90deg,${C.green},${C.blueHi})`, borderRadius: 6 }} />
+          </div>
+          {(yestMiss || st.twoInRow) && (
+            <div style={{ marginTop: 10, background: "rgba(255,94,108,0.10)", border: `1px solid rgba(255,94,108,0.4)`, borderRadius: 10, padding: "8px 10px", fontSize: 12.5, lineHeight: 1.4 }}>
+              {yestMiss ? "Hier raté : aujourd'hui on coche tout — jamais deux jours de suite." : "Deux jours ratés de suite pendant le défi : on repart sur une nouvelle série dès aujourd'hui."}
+            </div>
+          )}
+          {selOk && (
+            <>
+              <div className="flex items-center justify-between" style={{ marginTop: 12 }}>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {[today, yest].filter(canEdit).map((iso) => (
+                    <button key={iso} onClick={() => setSel(iso)} style={{ fontFamily: FD, letterSpacing: "0.08em", fontSize: 11.5, padding: "4px 10px", borderRadius: 999,
+                      border: `1px solid ${selOk === iso ? C.greenLine : C.line2}`, background: selOk === iso ? C.greenBg : "transparent", color: selOk === iso ? C.green : C.mut }}>
+                      {iso === today ? "AUJOURD'HUI" : "HIER"}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ fontFamily: FD, fontSize: 13, color: doneCount === CHALLENGE_ITEMS.length ? C.green : C.mut }}>{entry.pause ? "PAUSE" : `${doneCount}/${CHALLENGE_ITEMS.length}`}</div>
+              </div>
+              <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6, opacity: entry.pause ? 0.45 : 1 }}>
+                {CHALLENGE_ITEMS.map((it) => (
+                  <button key={it.id} disabled={!!entry.pause} onClick={() => setEntry({ [it.id]: !entry[it.id] })} className="w-full text-left"
+                    style={{ display: "flex", alignItems: "center", gap: 10, background: C.bg2, border: `1px solid ${entry[it.id] ? C.greenLine : C.line}`, borderRadius: 10, padding: "8px 10px" }}>
+                    <CheckBox on={!!entry[it.id]} />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 600 }}>{it.label}</div>
+                      {it.hint && <div style={{ color: C.mut2, fontSize: 11.5 }}>{it.hint}</div>}
+                    </div>
+                  </button>
+                ))}
+              </div>
+              <button onClick={() => setEntry({ pause: !entry.pause })} className="w-full" style={{ marginTop: 8, fontSize: 12.5, color: entry.pause ? C.gold : C.mut, background: "transparent", border: `1px dashed ${C.line2}`, borderRadius: 10, padding: "7px 10px" }}>
+                {entry.pause ? "Pause active (maladie / douleur) — toucher pour l'annuler" : "Mettre ce jour en pause (maladie / douleur)"}
+              </button>
+            </>
+          )}
+          <button onClick={() => setShowGrid(!showGrid)} style={{ marginTop: 10, fontFamily: FD, letterSpacing: "0.12em", fontSize: 11, color: C.blueHi, display: "flex", alignItems: "center", gap: 4 }}>
+            {showGrid ? "MASQUER" : "VOIR"} LES {ch.length} JOURS <Chevron open={showGrid} />
+          </button>
+          {showGrid && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(15, 1fr)", gap: 3, marginTop: 8 }}>
+              {Array.from({ length: ch.length }, (_, i) => { const iso = addDaysISO(ch.start, i); const s2 = challengeDayStatus(ch, iso, today); return (
+                <div key={iso} title={`J${i + 1} · ${fmtShortFR(iso)}`} style={{ aspectRatio: "1", borderRadius: 3, background: colors[s2], border: iso === today ? `1px solid ${C.text}` : `1px solid ${C.line}` }} />
+              ); })}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
