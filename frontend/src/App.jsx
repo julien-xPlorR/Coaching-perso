@@ -30,8 +30,9 @@ const DEFAULTS = {
   ftpEstimated: false,
   goalWeight: 85,        // dérivé de la cible ~4 W/kg
   wkgTarget: 4.0,
-  event: { name: "Trail des Braconniers", detail: "60 km · 3 000 m D+ · Collobrières", date: "2027-05-15" },
-  nearEvent: { name: "Étape du Tour", date: "2026-07-19" }, // focus Strava en cours
+  // Calendrier : piloté par le code (prioritaire sur les réglages stockés en base)
+  event: { name: "Trail des Braconniers", detail: "60 km · 3 000 m D+ · Collobrières", date: "2027-05-08" },
+  nearEvent: { name: "Trail de Cuers (date à confirmer)", date: "2027-03-21" }, // course de prépa, 21 ou 28/03
   sleep: { hours: "7 h 25", score: 79 },
   stravaConnected: false, // vrai uniquement via l'API
 };
@@ -661,7 +662,7 @@ export default function App() {
         const sess = await apiGet("/api/sessions");
         const mt = await apiGet("/api/metrics");
         if (cancelled) return;
-        setCfg({ ...DEFAULTS, ...config });
+        setCfg({ ...DEFAULTS, ...config, event: DEFAULTS.event, nearEvent: DEFAULTS.nearEvent });
         setHistory(sess.sessions || []);
         setWeekPlan(config.weekPlan || {});
         if (config.challenge) { setChallenge(config.challenge); lsSet(LS_CHAL, config.challenge); }
