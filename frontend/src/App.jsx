@@ -606,6 +606,12 @@ function challengeDayStatus(ch, iso, today) {
   if (iso === today) return n ? "partial" : "todo";
   return "miss";
 }
+/* ---------- Suivi alcool (calendrier coloré) --------------------------- */
+const LS_ALC = "sommet.alcohol";
+const ALCOHOL_DEFAULT = { log: {} }; // log : { "AAAA-MM-JJ": nombre de verres standard }
+const alcLevel = (n) => (n == null ? null : n === 0 ? "zero" : n <= 2 ? "low" : n <= 4 ? "mid" : "high");
+const ALC_COLORS = { zero: "#22D07A", low: "#5FA3FF", mid: "#FF8A3D", high: "#FF3B4E" };
+const ALC_LABELS = { zero: "0 verre", low: "1–2 verres", mid: "3–4 verres (limite soirée)", high: "> 4 verres" };
 function challengeStats(ch, today) {
   let ok = 0, miss = 0, pause = 0, streak = 0, twoInRow = false, prevMiss = false, elapsed = 0;
   for (let i = 0; i < ch.length; i++) {
@@ -640,6 +646,7 @@ export default function App() {
   const [programs, setPrograms] = useState([]);   // programmes stockés en base (vide = DEFAULT_PROGRAM)
   const [programStart, setProgramStart] = useState(null); // semaine de programme sélectionnée
   const [challenge, setChallenge] = useState(() => lsGet(LS_CHAL, CHALLENGE_DEFAULT)); // défi 75 Braconniers
+  const [alcohol, setAlcohol] = useState(() => lsGet(LS_ALC, ALCOHOL_DEFAULT)); // suivi alcool
 
   // Programme affiché : celui sélectionné, sinon le plus récent en base, sinon le défaut embarqué.
   const program = useMemo(() => resolveProgram(programs, programStart), [programs, programStart]);
@@ -666,6 +673,7 @@ export default function App() {
         setHistory(sess.sessions || []);
         setWeekPlan(config.weekPlan || {});
         if (config.challenge) { setChallenge(config.challenge); lsSet(LS_CHAL, config.challenge); }
+        if (config.alcohol) { setAlcohol(config.alcohol); lsSet(LS_ALC, config.alcohol); }
         setMetrics(mt.metrics || []);
         setLive(true);
         try { const a = await apiGet("/api/strava/activities"); if (!cancelled && a.activities) setActivities(a.activities); } catch (e) {}
@@ -774,6 +782,21 @@ export default function App() {
   /* ---- Programme endurance (choix HT/dehors + fait) ---- */
   const savePlan = (next) => { setWeekPlan(next); if (live) apiPut("/api/settings", { weekPlan: next }).catch(() => {}); };
   const saveChallenge = (next) => { setChallenge(next); lsSet(LS_CHAL, next); if (live) apiPut("/api/settings", { challenge: next }).catch(() => {}); };
+  // Saisie alcool : enregistre le nombre de verres et coche/décoche « Zéro alcool » du défi pour ce jour
+  const saveAlcohol = (iso, n) => {
+    const log = { ...((alcohol && alcohol.log) || {}) };
+    if (n == null) delete log[iso]; else log[iso] = n;
+    const next = { ...(alcohol || {}), log };
+    setAlcohol(next); lsSet(LS_ALC, next);
+    const ch = { ...CHALLENGE_DEFAULT, ...(challenge || {}) };
+    const end = addDaysISO(ch.start, ch.length - 1);
+    let chNext = null;
+    if (n != null && iso >= ch.start && iso <= end) {
+      const clog = { ...(ch.log || {}) }; clog[iso] = { ...(clog[iso] || {}), alcool: n === 0 };
+      chNext = { ...ch, log: clog }; setChallenge(chNext); lsSet(LS_CHAL, chNext);
+    }
+    if (live) apiPut("/api/settings", chNext ? { alcohol: next, challenge: chNext } : { alcohol: next }).catch(() => {});
+  };
   const setBikeMode = (id, mode) => savePlan({ ...weekPlan, [id]: { ...(weekPlan[id] || {}), mode } });
   const setBikeHours = (id, hours) => savePlan({ ...weekPlan, [id]: { ...(weekPlan[id] || {}), hours } });
   const setSessionDay = (id, day) => savePlan({ ...weekPlan, [id]: { ...(weekPlan[id] || {}), day } });
@@ -855,7 +878,7 @@ export default function App() {
               onSaveMetric={saveMetric} onImportMetrics={importMetrics}
               weekCount={weekSessions.length} totalCount={history.length} weekTonnage={weekTonnage} monthPRs={monthPRs}
               active={active} onStart={startSession} onResume={() => setTab("session")} days={program.strength}
-              challenge={challenge} onSaveChallenge={saveChallenge} />
+              challenge={challenge} onSaveChallenge={saveChallenge} alcohol={alcohol} onSaveAlcohol={saveAlcohol} />
           )}
           {tab === "session" && (
             <Session active={active} upd={upd} onStartAny={startSession} onFinish={finishSession} onCancel={cancelSession} days={program.strength} />
@@ -878,7 +901,7 @@ export default function App() {
 }
 
 /* ============================ TABLEAU DE BORD =========================== */
-function Dashboard({ cfg, weight, wkg, live, activities, metrics, onSaveMetric, onImportMetrics, weekCount, totalCount, weekTonnage, monthPRs, active, onStart, onResume, days, challenge, onSaveChallenge }) {
+function Dashboard({ cfg, weight, wkg, live, activities, metrics, onSaveMetric, onImportMetrics, weekCount, totalCount, weekTonnage, monthPRs, active, onStart, onResume, days, challenge, onSaveChallenge, alcohol, onSaveAlcohol }) {
   const dGoal = daysBetween(cfg.event.date);
   const dNear = daysBetween(cfg.nearEvent.date);
   const kgToGoal = r05(weight - cfg.goalWeight);
@@ -927,6 +950,9 @@ function Dashboard({ cfg, weight, wkg, live, activities, metrics, onSaveMetric, 
 
       {/* Défi 75 Braconniers */}
       <ChallengeCard challenge={challenge} onSave={onSaveChallenge} />
+
+      {/* Suivi alcool */}
+      <AlcoholCard alcohol={alcohol} onSave={onSaveAlcohol} />
 
       {/* Perf vélo (Strava) */}
       <div className="mt-3" style={{ background: C.card, border: `1px solid ${C.line}`, borderRadius: 14, padding: 14 }}>
@@ -1015,6 +1041,81 @@ function Dashboard({ cfg, weight, wkg, live, activities, metrics, onSaveMetric, 
         <div style={{ color: C.mut, fontSize: 12.5, marginTop: 4, lineHeight: 1.45 }}>
           Épaule G. : coiffe + gainage scapulaire, éviter les dips. Genou D. : charge progressive, contrôle en descente. Coude D. (juil.) à surveiller. Sommeil moy. 7 j {sleep7 != null ? fmtSleep(sleep7) : cfg.sleep.hours} · {score7 != null ? Math.round(score7) : cfg.sleep.score}/100.
         </div>
+      </div>
+    </div>
+  );
+}
+
+function AlcoholCard({ alcohol, onSave }) {
+  const log = (alcohol && alcohol.log) || {};
+  const today = localISO();
+  const yest = addDaysISO(today, -1);
+  const [sel, setSel] = useState(today);
+  const [month, setMonth] = useState(today.slice(0, 7)); // "AAAA-MM"
+  const cur = log[sel];
+  const [y, m] = month.split("-").map(Number);
+  const first = `${month}-01`;
+  const nDays = new Date(y, m, 0).getDate();
+  const lead = (new Date(`${first}T12:00:00`).getDay() + 6) % 7; // lundi = 0
+  const days = Array.from({ length: nDays }, (_, i) => `${month}-${String(i + 1).padStart(2, "0")}`);
+  const count = { zero: 0, low: 0, mid: 0, high: 0 }; let total = 0;
+  days.forEach((d) => { const lv = alcLevel(log[d]); if (lv) { count[lv]++; total += log[d]; } });
+  // Semaine en cours (lundi → aujourd'hui) vs repère Santé publique France (10 verres/sem.)
+  const dow = (new Date(`${today}T12:00:00`).getDay() + 6) % 7;
+  let week = 0; for (let i = 0; i <= dow; i++) { const v = log[addDaysISO(today, -i)]; if (v) week += v; }
+  // Série de jours sans alcool (jours saisis à 0, consécutifs jusqu'à aujourd'hui ou hier)
+  let streak = 0; let d0 = log[today] === 0 ? today : yest;
+  while (log[d0] === 0) { streak++; d0 = addDaysISO(d0, -1); }
+  const shiftMonth = (k) => { const d = new Date(y, m - 1 + k, 15); setMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`); };
+  const monthLabel = new Date(`${first}T12:00:00`).toLocaleDateString("fr-FR", { month: "long", year: "numeric" });
+  const chip = (on) => ({ fontFamily: FD, letterSpacing: "0.08em", fontSize: 11.5, padding: "4px 10px", borderRadius: 999, border: `1px solid ${on ? C.line2 : C.line}`, background: on ? C.cardHi : "transparent", color: on ? C.text : C.mut });
+  return (
+    <div className="mt-3" style={{ background: C.card, border: `1px solid ${C.line}`, borderRadius: 14, padding: 14 }}>
+      <div className="flex items-center justify-between">
+        <div style={{ fontFamily: FD, letterSpacing: "0.18em", fontSize: 11, color: C.blueHi }}>SUIVI ALCOOL</div>
+        <div style={{ fontFamily: FD, fontSize: 11, color: C.mut }}>{streak > 0 ? `${streak} J SANS ALCOOL` : "SÉRIE : 0 J"}</div>
+      </div>
+      <div className="flex items-center justify-between" style={{ marginTop: 10, gap: 6, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button onClick={() => setSel(today)} style={chip(sel === today)}>AUJOURD'HUI</button>
+          <button onClick={() => setSel(yest)} style={chip(sel === yest)}>HIER</button>
+        </div>
+        <input type="date" value={sel} max={today} onChange={(e) => e.target.value && setSel(e.target.value)}
+          style={{ background: C.bg2, color: C.text, border: `1px solid ${C.line2}`, borderRadius: 8, padding: "3px 6px", fontSize: 12.5 }} />
+      </div>
+      <div style={{ color: C.mut, fontSize: 12, marginTop: 8 }}>Verres standard le {fmtShortFR(sel)} :</div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(9, 1fr)", gap: 5, marginTop: 6 }}>
+        {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => { const on = cur === n; const col = ALC_COLORS[alcLevel(n)]; return (
+          <button key={n} onClick={() => onSave(sel, on ? null : n)} style={{ fontFamily: FD, fontSize: 16, fontWeight: 700, padding: "6px 0", borderRadius: 8,
+            border: `1px solid ${on ? col : C.line2}`, background: on ? col : C.bg2, color: on ? "#08130C" : C.text }}>{n === 8 ? "8+" : n}</button>
+        ); })}
+      </div>
+      <div style={{ color: C.mut2, fontSize: 11, marginTop: 4 }}>Toucher à nouveau le chiffre choisi pour effacer la saisie. 0 verre coche aussi « Zéro alcool » dans le défi.</div>
+
+      <div className="flex items-center justify-between" style={{ marginTop: 12 }}>
+        <button onClick={() => shiftMonth(-1)} style={{ color: C.blueHi, fontFamily: FD, fontSize: 18, padding: "0 8px" }}>‹</button>
+        <div style={{ fontFamily: FD, letterSpacing: "0.12em", fontSize: 12.5, textTransform: "uppercase" }}>{monthLabel}</div>
+        <button onClick={() => shiftMonth(1)} style={{ color: C.blueHi, fontFamily: FD, fontSize: 18, padding: "0 8px" }}>›</button>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 4, marginTop: 6 }}>
+        {["L", "M", "M", "J", "V", "S", "D"].map((d, i) => <div key={i} style={{ textAlign: "center", fontFamily: FD, fontSize: 10, color: C.mut2 }}>{d}</div>)}
+        {Array.from({ length: lead }, (_, i) => <div key={`e${i}`} />)}
+        {days.map((d) => { const lv = alcLevel(log[d]); const future = d > today; return (
+          <button key={d} disabled={future} onClick={() => setSel(d)} title={lv ? `${fmtShortFR(d)} · ${log[d]} verre(s)` : fmtShortFR(d)}
+            style={{ aspectRatio: "1", borderRadius: 6, background: lv ? ALC_COLORS[lv] : C.bg2, opacity: future ? 0.35 : 1,
+              border: d === sel ? `2px solid ${C.text}` : d === today ? `1px solid ${C.text}` : `1px solid ${C.line}`,
+              color: lv ? "#08130C" : C.mut, fontFamily: FD, fontSize: 12, fontWeight: 600 }}>{Number(d.slice(8))}</button>
+        ); })}
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 12px", marginTop: 8 }}>
+        {["zero", "low", "mid", "high"].map((k) => (
+          <div key={k} style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11.5, color: C.mut }}>
+            <span style={{ width: 10, height: 10, borderRadius: 3, background: ALC_COLORS[k], display: "inline-block" }} />{ALC_LABELS[k]} · <b style={{ color: C.text }}>{count[k]}</b>
+          </div>
+        ))}
+      </div>
+      <div style={{ color: C.mut, fontSize: 12, marginTop: 8, lineHeight: 1.45 }}>
+        Ce mois : <b style={{ color: C.text }}>{total}</b> verre{total > 1 ? "s" : ""}. Semaine en cours : <b style={{ color: week > 10 ? C.red : C.text }}>{week}</b> / 10 (repère santé : max 2 verres par jour, pas tous les jours).
       </div>
     </div>
   );
